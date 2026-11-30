@@ -70,10 +70,9 @@ def load_chroma_collection():
 def load_reranker_model():
     return CrossEncoder("BAAI/bge-reranker-v2-m3")
 
-with st.spinner("Đang khởi tạo mô hình và cơ sở dữ liệu Vector..."):
+with st.spinner("Đang khởi tạo cơ sở dữ liệu Vector..."):
     client = load_gemini_client()
     collection = load_chroma_collection()
-    reranker = load_reranker_model()
 
 st.sidebar.title("Cấu hình RAG")
 st.sidebar.markdown("Tùy chỉnh thông số truy vấn CSDL Y học cổ truyền.")
@@ -93,7 +92,11 @@ selected_book_names = st.sidebar.multiselect(
     help="Chọn một hoặc nhiều cuốn sách bạn muốn tìm kiếm thông tin."
 )
 
-use_reranker = st.sidebar.toggle("Bật Reranker (BGE-M3)", value=True, help="Sử dụng Cross-Encoder để xếp hạng lại tài liệu chính xác hơn.")
+use_reranker = st.sidebar.toggle(
+    "Bật Reranker (BGE-M3)",
+    value=False,
+    help="Tăng độ chính xác xếp hạng nhưng sẽ chạy chậm hơn trên CPU Cloud."
+)
 
 top_k = st.sidebar.slider("Số đoạn tài liệu lấy (Top K):", min_value=2, max_value=10, value=5)
 
@@ -115,8 +118,12 @@ Quy tắc bắt buộc:
 3. Luôn duy trì văn phong lịch sự, chu đáo và chuyên nghiệp.
 """
 
-def call_gemini_with_retry(client, contents, config=None):
-    models_to_try = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+def call_gemini_with_retry(client, contents, config=None, fast_mode=False):
+    models_to_try = (
+        ["gemini-3.5-flash-lite", "gemini-2.5-flash"]
+        if fast_mode
+        else ["gemini-2.5-flash", "gemini-3.5-flash-lite"]
+    )
     for model_name in models_to_try:
         for attempt in range(2):
             try:
@@ -126,8 +133,11 @@ def call_gemini_with_retry(client, contents, config=None):
                     config=config
                 )
             except (errors.ServerError, errors.APIError) as e:
-                if getattr(e, "code", None) in (429, 500, 502, 503, 504):
-                    time.sleep(2 * (attempt + 1))
+                code = getattr(e, "code", None)
+                if code == 404:
+                    break
+                if code in (429, 500, 502, 503, 504):
+                    time.sleep(1.5 * (attempt + 1))
                     continue
                 raise e
     return None
@@ -137,7 +147,7 @@ def generate_standalone_query(chat_history, user_question):
         return user_question
     
     history_str = ""
-    for msg in chat_history[-6:]:
+    for msg in chat_history[-4:]:
         role = "Người dùng" if msg["role"] == "user" else "Chatbot"
         history_str += f"{role}: {msg['content']}\n"
 
@@ -155,7 +165,8 @@ Câu truy vấn tìm kiếm:"""
     response = call_gemini_with_retry(
         client=client,
         contents=prompt,
-        config=types.GenerateContentConfig(temperature=0.1)
+        config=types.GenerateContentConfig(temperature=0.1),
+        fast_mode=True
     )
     if response and response.text:
         return response.text.strip()
@@ -168,7 +179,7 @@ def search_and_rerank(query_text, selected_sources, is_rerank_enabled, final_k):
     elif len(selected_sources) > 1 and len(selected_sources) < len(SOURCE_MAP):
         where_clause = {"source": {"$in": selected_sources}}
 
-    initial_k = final_k * 3 if is_rerank_enabled else final_k
+    initial_k = final_k * 2 if is_rerank_enabled else final_k
 
     results = collection.query(
         query_texts=[query_text],
@@ -185,6 +196,7 @@ def search_and_rerank(query_text, selected_sources, is_rerank_enabled, final_k):
     if not is_rerank_enabled:
         return docs[:final_k], metas[:final_k]
 
+    reranker = load_reranker_model()
     pairs = [[query_text, doc] for doc in docs]
     scores = reranker.predict(pairs)
 
@@ -206,7 +218,11 @@ for message in st.session_state.messages:
         if "sources" in message and message["sources"]:
             with st.expander("Trích dẫn nguồn tài liệu"):
                 for src in message["sources"]:
-                    st.markdown(f"<div class='source-card'><b> Sách:</b> {src['source']}<br><b> Trang:</b> {src['page']}<br><i>{src['content']}</i></div>", unsafe_allow_html=True)
+                    st.markdown(
+                        f"<div class='source-card'><b> Sách:</b> {src['source']}<br>"
+                        f"<b> Trang:</b> {src['page']}<br><i>{src['content']}</i></div>",
+                        unsafe_allow_html=True
+                    )
 
 if user_input := st.chat_input("Nhập câu hỏi về bài thuốc, vị thuốc hoặc chứng bệnh..."):
     st.chat_message("user").markdown(user_input)
@@ -235,7 +251,7 @@ if user_input := st.chat_input("Nhập câu hỏi về bài thuốc, vị thuố
             context_str = "\n\n---\n\n".join(context_blocks)
 
             history_str = ""
-            for msg in st.session_state.messages[-7:-1]:
+            for msg in st.session_state.messages[-5:-1]:
                 role = "Người dùng" if msg["role"] == "user" else "Chatbot"
                 history_str += f"{role}: {msg['content']}\n"
 
@@ -255,12 +271,13 @@ if user_input := st.chat_input("Nhập câu hỏi về bài thuốc, vị thuố
                 config=types.GenerateContentConfig(
                     system_instruction=SYSTEM_PROMPT,
                     temperature=0.2
-                )
+                ),
+                fast_mode=False
             )
 
             if not response or not response.text:
                 status.update(label="Máy chủ AI hiện đang quá tải!", state="error")
-                st.warning("Hệ thống AI của Google đang bận. Vui lòng thử gửi lại câu hỏi sau vài giây!")
+                st.warning("Máy chủ Gemini đang bận trong giây lát. Bạn vui lòng bấm gửi lại câu hỏi nhé!")
                 st.stop()
 
             answer_text = response.text.strip()
