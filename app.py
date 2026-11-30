@@ -1,10 +1,11 @@
 import os
+import time
 import streamlit as st
 import chromadb
 from chromadb.utils import embedding_functions
 from dotenv import load_dotenv
 from google import genai
-from google.genai import types
+from google.genai import types, errors
 from sentence_transformers import CrossEncoder
 
 st.set_page_config(
@@ -114,6 +115,23 @@ Quy tắc bắt buộc:
 3. Luôn duy trì văn phong lịch sự, chu đáo và chuyên nghiệp.
 """
 
+def call_gemini_with_retry(client, contents, config=None):
+    models_to_try = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    for model_name in models_to_try:
+        for attempt in range(2):
+            try:
+                return client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=config
+                )
+            except (errors.ServerError, errors.APIError) as e:
+                if getattr(e, "code", None) in (429, 500, 502, 503, 504):
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                raise e
+    return None
+
 def generate_standalone_query(chat_history, user_question):
     if not chat_history:
         return user_question
@@ -134,12 +152,14 @@ Chỉ trả về duy nhất câu truy vấn được viết lại, không giải
 
 Câu truy vấn tìm kiếm:"""
 
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
+    response = call_gemini_with_retry(
+        client=client,
         contents=prompt,
         config=types.GenerateContentConfig(temperature=0.1)
     )
-    return response.text.strip()
+    if response and response.text:
+        return response.text.strip()
+    return user_question
 
 def search_and_rerank(query_text, selected_sources, is_rerank_enabled, final_k):
     where_clause = None
@@ -229,14 +249,20 @@ if user_input := st.chat_input("Nhập câu hỏi về bài thuốc, vị thuố
 {user_input}
 """
 
-            response = client.models.generate_content(
-                model="gemini-2.5-flash",
+            response = call_gemini_with_retry(
+                client=client,
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     system_instruction=SYSTEM_PROMPT,
                     temperature=0.2
                 )
             )
+
+            if not response or not response.text:
+                status.update(label="Máy chủ AI hiện đang quá tải!", state="error")
+                st.warning("Hệ thống AI của Google đang bận. Vui lòng thử gửi lại câu hỏi sau vài giây!")
+                st.stop()
+
             answer_text = response.text.strip()
             status.update(label="Đã tìm thấy câu trả lời!", state="complete")
 
