@@ -244,20 +244,20 @@ use_reranker = st.sidebar.toggle(
     help="Tăng độ chính xác xếp hạng nhưng sẽ chạy chậm hơn trên CPU Cloud."
 )
 
-top_k = st.sidebar.slider("Số đoạn tài liệu lấy (Top K):", min_value=2, max_value=10, value=5)
+top_k = st.sidebar.slider("Số đoạn tài liệu lấy (Top K):", min_value=3, max_value=15, value=10)
 
 # ==========================================
-# 4. HÀM XỬ LÝ LLM ĐA PHƯƠNG THỨC & RAG
+# 4. HÀM XỬ LÝ LLM ĐA PHƯƠNG THỨC & MULTI-QUERY RAG
 # ==========================================
 SYSTEM_PROMPT = """
 Bạn là một chuyên gia Y học cổ truyền Việt Nam.
 Nhiệm vụ của bạn là trả lời thắc mắc của người dùng dựa TRỰC TIẾP vào BỐI CẢNH TÀI LIỆU được cung cấp, TỆP ĐÍNH KÈM / GIỌNG NÓI (nếu có) và LỊCH SỬ TRÒ CHUYỆN.
 
 Quy tắc bắt buộc:
-1. Chỉ sử dụng thông tin y khoa có trong BỐI CẢNH TÀI LIỆU để tư vấn bài thuốc, vị thuốc. Nếu tài liệu không có thông tin, hãy trả lời rõ: "Tài liệu hiện tại không đề cập đến thông tin này".
-2. Nếu người dùng gửi ảnh chụp đơn thuốc, dược liệu hoặc file PDF, hãy đọc kỹ nội dung trong tệp đó và đối chiếu với BỐI CẢNH TÀI LIỆU để giải thích.
-3. Trả lời rõ ràng, chính xác về tên vị thuốc, bài thuốc, liều lượng, công dụng và cách dùng (nếu có).
-4. Luôn duy trì văn phong lịch sự, chu đáo và chuyên nghiệp.
+1. Tuyệt đối không tự bịa đặt kiến thức bên ngoài BỐI CẢNH TÀI LIỆU. Nếu tài liệu hoàn toàn không nhắc tới chủ đề được hỏi, hãy trả lời rõ: "Tài liệu hiện tại không đề cập đến thông tin này".
+2. Nếu tài liệu không có mục định nghĩa lý thuyết riêng cho vị thuốc/bài thuốc được hỏi, nhưng có ghi nhận vị thuốc/bài thuốc đó xuất hiện trong các phương thuốc hoặc phác đồ điều trị, hãy chủ động tổng hợp chi tiết công dụng, triệu chứng chủ trị, liều lượng và cách dùng từ các đoạn văn bản đó.
+3. Với câu hỏi so sánh/phân biệt 2 đối tượng (A và B), hãy trình bày rõ thông tin tìm được của từng đối tượng dựa trên tài liệu; nếu chỉ tìm thấy thông tin của 1 đối tượng thì nêu rõ phần tìm thấy và thông báo đối tượng còn lại chưa có trong tài liệu.
+4. Duy trì văn phong y khoa lịch sự, mạch lạc, rõ ràng.
 """
 
 def call_gemini_with_retry(client, contents, config=None, fast_mode=False):
@@ -284,11 +284,8 @@ def call_gemini_with_retry(client, contents, config=None, fast_mode=False):
                 raise e
     return None
 
-def prepare_search_query(chat_history, user_text, audio_file, uploaded_files):
-    """Tạo câu truy vấn tìm kiếm ChromaDB từ văn bản, giọng nói hoặc tệp đính kèm."""
-    if not audio_file and not uploaded_files and not chat_history:
-        return user_text.strip(), ""
-
+def prepare_search_queries(chat_history, user_text, audio_file, uploaded_files):
+    """Tách câu hỏi thành 1-3 truy vấn con giàu từ khóa Y học cổ truyền để tăng độ phủ ChromaDB."""
     history_str = ""
     for msg in chat_history[-4:]:
         role = "Người dùng" if msg["role"] == "user" else "Chatbot"
@@ -311,8 +308,10 @@ def prepare_search_query(chat_history, user_text, audio_file, uploaded_files):
         )
 
     instruction = f"""Dựa vào Lịch sử trò chuyện, Câu hỏi văn bản, Giọng nói và Tệp đính kèm (nếu có), hãy thực hiện 2 việc:
-1. Dòng đầu tiên bắt đầu bằng `TRANSCRIPT:` ghi lại ngắn gọn nội dung người dùng nói/hỏi (nếu không có âm thanh thì để trống sau dấu hai chấm).
-2. Dòng thứ hai bắt đầu bằng `QUERY:` viết MỘT CÂU TRUY VẤN ĐỘC LẬP ngắn gọn, giàu từ khóa Y học cổ truyền (tên bệnh, vị thuốc, bài thuốc) để tìm kiếm trong CSDL sách Đông y.
+1. Dòng đầu tiên bắt đầu bằng `TRANSCRIPT:` ghi lại ngắn gọn nội dung người dùng nói (nếu không có âm thanh thì để trống sau dấu hai chấm).
+2. Dòng thứ hai bắt đầu bằng `QUERIES:` viết từ 1 đến 3 câu truy vấn tìm kiếm độc lập ngắn gọn, phân tách nhau bởi dấu `|`.
+   - QUAN TRỌNG: Nếu câu hỏi so sánh hoặc hỏi về 2 vị thuốc/bài thuốc/chứng bệnh (ví dụ A và B), BẮT BUỘC phải tách thành 2 truy vấn riêng biệt cho A và B để không bị sót dữ liệu.
+   - Tập trung vào từ khóa chuyên ngành: tên vị thuốc, bài thuốc, triệu chứng, cách dùng, liều lượng.
 
 === LỊCH SỬ TRÒ CHUYỆN ===
 {history_str}
@@ -330,47 +329,68 @@ def prepare_search_query(chat_history, user_text, audio_file, uploaded_files):
     )
 
     transcript = ""
-    search_query = user_text.strip()
+    queries = []
     if response and response.text:
         for line in response.text.strip().splitlines():
             if line.startswith("TRANSCRIPT:"):
                 transcript = line.replace("TRANSCRIPT:", "").strip()
-            elif line.startswith("QUERY:"):
-                q = line.replace("QUERY:", "").strip()
-                if q:
-                    search_query = q
+            elif line.startswith("QUERIES:"):
+                raw_q = line.replace("QUERIES:", "").strip()
+                queries = [q.strip() for q in raw_q.split("|") if q.strip()]
 
-    return search_query or "y học cổ truyền bài thuốc", transcript
+    if not queries:
+        fallback = user_text.strip() or "y học cổ truyền bài thuốc"
+        queries = [fallback]
 
-def search_and_rerank(query_text, selected_sources, is_rerank_enabled, final_k):
+    return queries[:3], transcript
+
+def multi_search_and_rerank(queries, selected_sources, is_rerank_enabled, final_k):
     where_clause = None
     if len(selected_sources) == 1:
         where_clause = {"source": selected_sources[0]}
     elif len(selected_sources) > 1 and len(selected_sources) < len(SOURCE_MAP):
         where_clause = {"source": {"$in": selected_sources}}
 
-    initial_k = final_k * 2 if is_rerank_enabled else final_k
+    per_query_k = max(4, (final_k * 2) // len(queries)) if is_rerank_enabled else max(4, final_k // len(queries) + 2)
 
-    results = collection.query(
-        query_texts=[query_text],
-        n_results=initial_k,
-        where=where_clause
-    )
+    query_buckets = []
+    for q in queries:
+        res = collection.query(
+            query_texts=[q],
+            n_results=per_query_k,
+            where=where_clause
+        )
+        docs = res["documents"][0] if res["documents"] else []
+        metas = res["metadatas"][0] if res["metadatas"] else []
+        query_buckets.append(list(zip(docs, metas)))
 
-    docs = results["documents"][0]
-    metas = results["metadatas"][0]
+    # Trộn xen kẽ (Round-Robin) & lọc trùng để đảm bảo mọi vế câu hỏi đều có mặt
+    merged_docs, merged_metas = [], []
+    seen_keys = set()
+    max_len = max((len(b) for b in query_buckets), default=0)
 
-    if not docs:
+    for idx in range(max_len):
+        for bucket in query_buckets:
+            if idx < len(bucket):
+                doc, meta = bucket[idx]
+                dedup_key = (meta.get("source"), meta.get("page"), doc[:80])
+                if dedup_key not in seen_keys:
+                    seen_keys.add(dedup_key)
+                    merged_docs.append(doc)
+                    merged_metas.append(meta)
+
+    if not merged_docs:
         return [], []
 
     if not is_rerank_enabled:
-        return docs[:final_k], metas[:final_k]
+        return merged_docs[:final_k], merged_metas[:final_k]
 
     reranker = load_reranker_model()
-    pairs = [[query_text, doc] for doc in docs]
+    combined_query = " ; ".join(queries)
+    pairs = [[combined_query, doc] for doc in merged_docs]
     scores = reranker.predict(pairs)
 
-    scored_results = list(zip(scores, docs, metas))
+    scored_results = list(zip(scores, merged_docs, merged_metas))
     scored_results.sort(key=lambda x: x[0], reverse=True)
 
     top_results = scored_results[:final_k]
@@ -422,8 +442,8 @@ if prompt_input:
         attachment_labels.append("Tin nhắn giọng nói")
 
     with st.chat_message("assistant"):
-        with st.status("Đang phân tích nội dung & truy vấn CSDL...", expanded=False) as status:
-            standalone_query, audio_transcript = prepare_search_query(
+        with st.status("Đang phân tích nội dung & truy vấn đa luồng CSDL...", expanded=False) as status:
+            search_queries, audio_transcript = prepare_search_queries(
                 chat_history=current_session["messages"],
                 user_text=user_text,
                 audio_file=recorded_audio,
@@ -436,10 +456,10 @@ if prompt_input:
             elif not display_user_text and uploaded_files:
                 display_user_text = "Hãy phân tích tệp đính kèm và đối chiếu với tài liệu Y học cổ truyền."
 
-            st.write(f"Từ khóa truy vấn: {standalone_query}")
+            st.write(f"Truy vấn tìm kiếm: {' | '.join(search_queries)}")
 
-            docs, metas = search_and_rerank(
-                query_text=standalone_query,
+            docs, metas = multi_search_and_rerank(
+                queries=search_queries,
                 selected_sources=selected_sources_keys,
                 is_rerank_enabled=use_reranker,
                 final_k=top_k
@@ -498,7 +518,6 @@ if prompt_input:
             answer_text = response.text.strip()
             status.update(label="Đã hoàn tất câu trả lời!", state="complete")
 
-    # Cập nhật tiêu đề phiên nếu là tin nhắn đầu tiên
     if not current_session["messages"]:
         raw_title = (user_text or audio_transcript or (uploaded_files[0].name if uploaded_files else "Hội thoại mới"))
         current_session["title"] = (raw_title[:32] + "...") if len(raw_title) > 32 else raw_title
