@@ -109,7 +109,7 @@ chatbot_rag_thuoc_co_truyen/
 │   ├── ket_qua_ocr_*.json          # Kết quả bóc tách OCR thô dạng JSON
 │   └── clean_*.json                # Dữ liệu JSON đã được làm sạch nhiễu bằng Regex
 └── tools_and_tests/                # Phân hệ script số hóa, làm sạch & kiểm thử
-    ├── .env                        # Cấu hình API Key bảo mật (GOOGLE_API_KEY)
+    ├── .env.example                # File mẫu cấu hình API Key (GOOGLE_API_KEY)
     ├── build_vector_db.py          # Script đóng gói & xây dựng Vector Database ChromaDB
     ├── clean_ocr_all.py            # Script làm sạch nhiễu và chuẩn hóa file OCR
     ├── ocr_batch_scanned_pdfs.py   # Pipeline OCR quét hàng loạt tài liệu PDF Scan
