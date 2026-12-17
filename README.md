@@ -1,3 +1,41 @@
+# Vietnamese Traditional Medicine Knowledge Assistant (Multimodal Advanced RAG)
+
+> 🇻🇳 *Scroll down for the full Vietnamese documentation.*
+
+**Live Demo:** [https://chatbot-y-hoc-co-truyen.streamlit.app/](https://chatbot-y-hoc-co-truyen.streamlit.app/)
+
+A domain-specific **Multimodal Advanced RAG** question-answering system built on a digitized corpus of **4,136 pages** from 5 authoritative Vietnamese Traditional Medicine textbooks and Ministry of Health clinical guidelines. Supports **text, voice, and prescription image/PDF queries** with strict context grounding and page-level source citations to minimize LLM hallucination.
+
+### Key Highlights & Data Pipeline
+- **Automated OCR & Data Integrity Pipeline:** Built an end-to-end extraction pipeline combining **PyMuPDF** and **EasyOCR** with Regex denoising to digitize 4,136 scanned/PDF pages into structured JSON while preserving 100% data integrity.
+- **Two-Stage Semantic Retrieval:** Combines dense vector search (**ChromaDB** + `vietnamese-bi-encoder`) with **Cross-Encoder Reranking** (`BAAI/bge-reranker-v2-m3`) and book-level metadata filtering.
+- **Multimodal & Grounded Generation:** Integrates **Gemini 2.5 Flash** with strict grounding prompts, interactive Top-K/reranker controls on Streamlit, and automated book/page citations.
+
+### Quantitative Evaluation (20-Query Domain Benchmark)
+| System Configuration | Metric | Result | Impact |
+| :--- | :---: | :---: | :--- |
+| Baseline RAG (Vector Search Only) | Recall@5 | 26.7% (4/15) | Prone to Sino-Vietnamese term confusion |
+| **Reranked RAG (+ BGE-M3 Cross-Encoder)** | **Recall@5** | **53.3% (8/15)** | **2× retrieval accuracy improvement** |
+| Out-of-Corpus Hallucination Guard | Mean Rerank Score | **0.432 vs. 0.037** | **>11× separation** between in-book & trap queries |
+
+### Repository Structure
+```text
+chatbot_rag_thuoc_co_truyen/
+├── app.py                # Main Streamlit Web App & Multimodal RAG pipeline
+├── requirements.txt      # Python dependencies
+├── data/                 # 4,136-page corpus, cleaned JSON files & ChromaDB vector store
+└── tools_and_tests/      # Batch OCR, Regex cleaning, vector DB builder & RAG test scripts
+```
+
+### Quick Start
+```bash
+pip install -r requirements.txt
+# Create a .env file with: GOOGLE_API_KEY="your_api_key_here"
+streamlit run app.py
+```
+
+---
+
 # Trợ Lý Ảo Tra Cứu Y Học Cổ Truyền Việt Nam (Multimodal Advanced RAG)
 
 🌐 **Trải nghiệm trực tiếp (Live Demo):** [https://chatbot-y-hoc-co-truyen.streamlit.app/](https://chatbot-y-hoc-co-truyen.streamlit.app/)
@@ -71,7 +109,7 @@ chatbot_rag_thuoc_co_truyen/
 │   ├── ket_qua_ocr_*.json          # Kết quả bóc tách OCR thô dạng JSON
 │   └── clean_*.json                # Dữ liệu JSON đã được làm sạch nhiễu bằng Regex
 └── tools_and_tests/                # Phân hệ script số hóa, làm sạch & kiểm thử
-    ├── .env                        # Cấu hình API Key bảo mật (GOOGLE_API_KEY)
+    ├── .env.example                # File mẫu cấu hình API Key (GOOGLE_API_KEY)
     ├── build_vector_db.py          # Script đóng gói & xây dựng Vector Database ChromaDB
     ├── clean_ocr_all.py            # Script làm sạch nhiễu và chuẩn hóa file OCR
     ├── ocr_batch_scanned_pdfs.py   # Pipeline OCR quét hàng loạt tài liệu PDF Scan
